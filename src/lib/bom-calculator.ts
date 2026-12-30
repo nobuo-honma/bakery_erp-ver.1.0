@@ -219,3 +219,86 @@ export function calculateInventoryForecast(params: {
   return { dates, byItemId };
 }
 
+export type MaterialVarianceBomItem = {
+  item_id: string;
+  usage_rate: number;
+  basis_type: string;
+  item_name?: string;
+  item_type?: "raw_material" | "material" | string;
+  unit?: string;
+};
+
+export type MaterialVarianceRow = {
+  itemId: string;
+  itemName: string;
+  itemType: "raw_material" | "material";
+  unit: string;
+  usageRate: number;
+  basisType: string;
+  plannedQty: number;
+  actualQty: number;
+  /** actualQty - plannedQty（正: 追加消費のため在庫から減算、負: 未使用分のため在庫へ戻し） */
+  deltaQty: number;
+};
+
+/**
+ * 実績消費量と計画消費量の差分（delta = 実績 - 計画）を丸め誤差なく算出する。
+ * 正の値は追加消費（在庫減算）、負の値は余剰戻し（在庫加算）を表す。
+ */
+export function computeMaterialDelta(plannedQty: number, actualQty: number): number {
+  return roundQuantity(nonNegativeNumber(actualQty) - nonNegativeNumber(plannedQty), 4);
+}
+
+/**
+ * 製造計画ケース数と実績完成数から、ケース基準BOM（包装資材・段ボール等）の差分調整一覧を算出する。
+ * 原材料（basis_type === "production_qty"）は仕込時に確定消費されるため対象外とする。
+ */
+export function calculateMaterialVarianceAdjustments(params: {
+  plannedCs: number;
+  actualCs: number;
+  actualPiece: number;
+  unitPerCs: number;
+  boms: MaterialVarianceBomItem[];
+}): {
+  plannedCs: number;
+  actualEquivalentCs: number;
+  rows: MaterialVarianceRow[];
+} {
+  const safeUnitPerCs = params.unitPerCs > 0 ? params.unitPerCs : 24;
+  const safePlannedCs = nonNegativeNumber(params.plannedCs);
+  const actualTotalPcs = displayToPcs(params.actualCs, params.actualPiece, safeUnitPerCs);
+  const actualEquivalentCs = roundQuantity(actualTotalPcs / safeUnitPerCs, 4);
+
+  const rows: MaterialVarianceRow[] = [];
+  for (const bom of params.boms) {
+    if (bom.basis_type === "production_qty") continue;
+    const usageRate = nonNegativeNumber(bom.usage_rate);
+    if (usageRate <= 0) continue;
+
+    // 製造開始時（start_production_plan）の引き落とし量と一致させる
+    const plannedQty = calculateBomRequirement(usageRate, bom.basis_type, 0, safePlannedCs);
+    const rawActualQty = roundQuantity(usageRate * actualEquivalentCs, 4);
+    const isMaterial = bom.item_type === "material";
+    const actualQty = isMaterial ? Math.round(rawActualQty) : rawActualQty;
+    const deltaQty = computeMaterialDelta(plannedQty, actualQty);
+
+    rows.push({
+      itemId: bom.item_id,
+      itemName: bom.item_name || bom.item_id,
+      itemType: isMaterial ? "material" : "raw_material",
+      unit: bom.unit || "",
+      usageRate,
+      basisType: bom.basis_type,
+      plannedQty,
+      actualQty,
+      deltaQty,
+    });
+  }
+
+  return {
+    plannedCs: safePlannedCs,
+    actualEquivalentCs,
+    rows,
+  };
+}
+

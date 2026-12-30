@@ -19,7 +19,7 @@ import {
   Truck,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
-import { pcsToDisplay } from "@/lib/bom-calculator";
+import { pcsToDisplay, type MaterialVarianceRow } from "@/lib/bom-calculator";
 import { parseLocalDate } from "@/lib/date-utils";
 import {
   buildWeighingSheet,
@@ -68,6 +68,14 @@ export function ProductionDialogs({
   actualPiece,
   setActualPiece,
   onCompleteProduction,
+  materialVarianceRows,
+  materialBomLoading,
+  materialBomError,
+  autoAdjustMaterials,
+  setAutoAdjustMaterials,
+  materialActualOverrides,
+  onChangeMaterialActual,
+  onResetMaterialOverrides,
   ordersModalOpen,
   setOrdersModalOpen,
   ordersModalDate,
@@ -108,6 +116,14 @@ export function ProductionDialogs({
   actualPiece: number | "";
   setActualPiece: (val: number | "") => void;
   onCompleteProduction: () => void;
+  materialVarianceRows: MaterialVarianceRow[];
+  materialBomLoading: boolean;
+  materialBomError: string;
+  autoAdjustMaterials: boolean;
+  setAutoAdjustMaterials: (val: boolean) => void;
+  materialActualOverrides: Record<string, string>;
+  onChangeMaterialActual: (itemId: string, val: string) => void;
+  onResetMaterialOverrides: () => void;
   ordersModalOpen: boolean;
   setOrdersModalOpen: (open: boolean) => void;
   ordersModalDate: string;
@@ -417,16 +433,16 @@ export function ProductionDialogs({
       </Dialog>
 
       <Dialog open={completionModalOpen} onOpenChange={setCompletionModalOpen}>
-        <DialogContent className="max-w-sm bg-white p-6 rounded-xl">
+        <DialogContent className="w-[95vw] max-w-xl max-h-[90vh] overflow-y-auto bg-white p-5 md:p-6 rounded-xl">
           <DialogHeader>
             <DialogTitle className="flex items-center gap-2 text-green-700">
               <CheckCircle2 className="w-5 h-5" /> 製造完了と実績の登録
             </DialogTitle>
           </DialogHeader>
-          <div className="space-y-4 mt-4">
-            <div className="bg-slate-50 p-4 rounded-lg text-center border">
+          <div className="space-y-4 mt-2">
+            <div className="bg-slate-50 p-3 rounded-lg text-center border">
               <div className="text-xs text-slate-500 mb-1">予定ケース数</div>
-              <div className="text-2xl font-black text-slate-400 line-through">
+              <div className="text-2xl font-black text-slate-400 line-through tabular-nums">
                 {Math.floor(
                   (editingPlan?.planned_units ||
                     (editingPlan?.planned_cs ?? 0) *
@@ -435,6 +451,15 @@ export function ProductionDialogs({
                 )}
                 <span className="text-sm font-normal ml-1">c/s</span>
               </div>
+              {editingPlan &&
+                editingPlan.planned_units > 0 &&
+                Math.floor(
+                  editingPlan.planned_units / (editingPlan.products?.unit_per_cs || 24),
+                ) !== editingPlan.planned_cs && (
+                  <div className="text-[11px] text-slate-500 mt-1 tabular-nums">
+                    （資材引落基準: {editingPlan.planned_cs} c/s）
+                  </div>
+                )}
             </div>
 
             <div className="text-center">
@@ -453,7 +478,7 @@ export function ProductionDialogs({
                       e.target.value === "" ? "" : Math.max(0, Math.floor(Number(e.target.value) || 0)),
                     )
                   }
-                  className="w-24 h-14 text-3xl font-black text-right border-blue-400 focus-visible:ring-blue-500 shadow-sm"
+                  className="w-24 h-14 text-3xl font-black text-right border-blue-400 focus-visible:ring-blue-500 shadow-sm tabular-nums"
                 />
                 <span className="font-bold text-slate-500">c/s</span>
                 <Input
@@ -471,7 +496,7 @@ export function ProductionDialogs({
                       e.target.value === "" ? "" : Math.max(0, Math.floor(Number(e.target.value) || 0)),
                     )
                   }
-                  className="w-16 h-14 text-2xl font-bold text-right border-blue-400 focus-visible:ring-blue-500 shadow-sm ml-2"
+                  className="w-16 h-14 text-2xl font-bold text-right border-blue-400 focus-visible:ring-blue-500 shadow-sm ml-2 tabular-nums"
                 />
                 <span className="font-bold text-slate-500">p</span>
               </div>
@@ -489,11 +514,11 @@ export function ProductionDialogs({
                     ? "bg-amber-50 border-amber-200 text-amber-800"
                     : "bg-red-50 border-red-200 text-red-800";
               return (
-                <div className={`rounded-lg border p-3 text-center space-y-1 mt-4 ${statusClass}`}>
-                  <div className="text-sm font-black">
+                <div className={`rounded-lg border p-3 text-center space-y-1 ${statusClass}`}>
+                  <div className="text-sm font-black tabular-nums">
                     歩留まり率: {metrics.yieldPercent.toFixed(1)}%
                   </div>
-                  <div className="text-xs font-bold">
+                  <div className="text-xs font-bold tabular-nums">
                     予定との誤差: {metrics.variancePcs > 0 ? "+" : ""}
                     {Math.floor(metrics.variancePcs / 2)} パック（{metrics.variancePcs > 0 ? "+" : ""}
                     {metrics.variancePcs} 個）
@@ -501,9 +526,133 @@ export function ProductionDialogs({
                 </div>
               );
             })()}
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <label className="flex items-center gap-2 text-xs font-bold text-slate-800 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={
+                      autoAdjustMaterials &&
+                      !materialBomError &&
+                      materialVarianceRows.length > 0
+                    }
+                    disabled={
+                      materialBomLoading ||
+                      Boolean(materialBomError) ||
+                      materialVarianceRows.length === 0
+                    }
+                    onChange={(e) => setAutoAdjustMaterials(e.target.checked)}
+                    className="h-4 w-4 rounded border-slate-300 accent-green-600"
+                  />
+                  完了時に資材在庫の差分を自動調整する
+                </label>
+                {Object.keys(materialActualOverrides).length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onResetMaterialOverrides}
+                    className="text-[11px] font-bold text-blue-700 hover:underline"
+                  >
+                    自動計算に戻す
+                  </button>
+                )}
+              </div>
+
+              {materialBomLoading ? (
+                <div className="flex items-center justify-center gap-2 py-4 text-xs text-slate-500">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  資材BOMを読み込み中...
+                </div>
+              ) : materialBomError ? (
+                <div className="rounded border border-amber-200 bg-amber-50 p-2.5 text-xs text-amber-800">
+                  {materialBomError}
+                </div>
+              ) : materialVarianceRows.length === 0 ? (
+                <div className="text-xs text-slate-500 py-1">
+                  ケース基準の資材BOMが登録されていないため、自動調整対象はありません。
+                </div>
+              ) : (
+                <div className="overflow-x-auto rounded-md border border-slate-200 bg-white">
+                  <table className="w-full text-xs">
+                    <thead className="bg-slate-100 text-slate-700">
+                      <tr>
+                        <th className="p-2 text-left font-bold">資材名</th>
+                        <th className="p-2 text-right font-bold whitespace-nowrap">計画引落</th>
+                        <th className="p-2 text-right font-bold whitespace-nowrap">
+                          実績消費（破損含む）
+                        </th>
+                        <th className="p-2 text-right font-bold whitespace-nowrap">在庫調整</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {materialVarianceRows.map((row) => {
+                        const inputVal =
+                          materialActualOverrides[row.itemId] ?? String(row.actualQty);
+                        const deltaText =
+                          row.deltaQty === 0
+                            ? "±0"
+                            : row.deltaQty < 0
+                              ? `+${Math.abs(row.deltaQty)} 戻し`
+                              : `-${row.deltaQty} 追加`;
+                        const deltaClass =
+                          row.deltaQty === 0
+                            ? "text-slate-400"
+                            : row.deltaQty < 0
+                              ? "text-emerald-700 font-bold"
+                              : "text-amber-700 font-bold";
+
+                        return (
+                          <tr
+                            key={row.itemId}
+                            className={!autoAdjustMaterials ? "opacity-50" : undefined}
+                          >
+                            <td className="p-2 font-bold text-slate-800">
+                              <div>{row.itemName}</div>
+                              <div className="text-[10px] font-normal text-slate-400 tabular-nums">
+                                1c/sあたり {row.usageRate} {row.unit}
+                              </div>
+                            </td>
+                            <td className="p-2 text-right font-mono tabular-nums text-slate-600 whitespace-nowrap">
+                              {row.plannedQty} {row.unit}
+                            </td>
+                            <td className="p-2 text-right whitespace-nowrap">
+                              <div className="inline-flex items-center justify-end gap-1">
+                                <Input
+                                  type="number"
+                                  min="0"
+                                  step={row.itemType === "material" ? "1" : "any"}
+                                  value={inputVal}
+                                  disabled={!autoAdjustMaterials || isProcessing}
+                                  onChange={(e) =>
+                                    onChangeMaterialActual(row.itemId, e.target.value)
+                                  }
+                                  className="w-20 h-8 text-right font-mono text-xs tabular-nums bg-white"
+                                />
+                                <span className="text-[11px] text-slate-500 min-w-[1.5rem] text-left">
+                                  {row.unit}
+                                </span>
+                              </div>
+                            </td>
+                            <td
+                              className={`p-2 text-right font-mono tabular-nums whitespace-nowrap ${deltaClass}`}
+                            >
+                              {deltaText}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              <p className="text-[11px] text-slate-500 leading-relaxed">
+                ※原材料（仕込量 kg 基準）は製造開始時に確定消費済みのため自動調整しません。破損・ロス等で実際の資材消費が変わった場合は「実績消費」欄を修正できます。
+              </p>
+            </div>
           </div>
 
-          <DialogFooter className="mt-6 border-t pt-4 flex gap-2">
+          <DialogFooter className="mt-5 border-t pt-4 flex gap-2">
             <Button
               variant="outline"
               onClick={() => setCompletionModalOpen(false)}
@@ -521,7 +670,10 @@ export function ProductionDialogs({
               ) : (
                 <CheckCircle2 className="h-4 w-4 mr-2" />
               )}{" "}
-              完了して在庫に加算
+              {autoAdjustMaterials &&
+              materialVarianceRows.some((row) => row.deltaQty !== 0)
+                ? "完了して在庫・資材を反映"
+                : "完了して在庫に加算"}
             </Button>
           </DialogFooter>
         </DialogContent>

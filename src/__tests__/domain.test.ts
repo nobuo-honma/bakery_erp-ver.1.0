@@ -2,7 +2,15 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { addDaysYMD, formatDateYMD, getMonthRange, normalizeDateStr, parseLocalDate } from "@/lib/date-utils";
 import { calculateExpiryDate, generateLotNumber } from "@/lib/lot-generator";
-import { calculateBomRequirement, calculateInventoryForecast, displayToPcs, pcsToDisplay, roundQuantity } from "@/lib/bom-calculator";
+import {
+  calculateBomRequirement,
+  calculateInventoryForecast,
+  calculateMaterialVarianceAdjustments,
+  computeMaterialDelta,
+  displayToPcs,
+  pcsToDisplay,
+  roundQuantity,
+} from "@/lib/bom-calculator";
 import { validateProductionCompletionInput, validateRequiredDate } from "@/lib/validation";
 import {
   buildWeighingSheet,
@@ -134,3 +142,66 @@ test("bakery-domain: エイジング区分・FEFO仮引当・発注丸め・計�
   });
   assert.equal(calculateYieldMetrics({ plannedPcs: 200, actualPcs: 160 }).status, "low");
 });
+
+test("bom-calculator: 製造実績に応じたケース基準資材の差分調整計算", () => {
+  const sampleBoms = [
+    { item_id: "flour", item_name: "強力粉", item_type: "raw_material", unit: "kg", usage_rate: 0.5, basis_type: "production_qty" },
+    { item_id: "carton", item_name: "段ボール箱", item_type: "material", unit: "枚", usage_rate: 1, basis_type: "cs_qty" },
+    { item_id: "pouch", item_name: "アルミ袋", item_type: "material", unit: "枚", usage_rate: 12, basis_type: "cs_qty" },
+    { item_id: "tape", item_name: "テープ", item_type: "raw_material", unit: "m", usage_rate: 0.5, basis_type: "cs_qty" },
+  ];
+
+  // 計画50c/s → 実績48c/s（未使用分を在庫へ戻す = deltaQty < 0）
+  const under = calculateMaterialVarianceAdjustments({
+    plannedCs: 50,
+    actualCs: 48,
+    actualPiece: 0,
+    unitPerCs: 24,
+    boms: sampleBoms,
+  });
+  assert.equal(under.actualEquivalentCs, 48);
+  assert.equal(under.rows.length, 3); // production_qty の強力粉は除外
+  assert.deepEqual(under.rows.find((r) => r.itemId === "carton")?.deltaQty, -2);
+  assert.deepEqual(under.rows.find((r) => r.itemId === "pouch")?.deltaQty, -24);
+  assert.deepEqual(under.rows.find((r) => r.itemId === "tape")?.deltaQty, -1);
+
+  // 計画50c/s → 実績52c/s（追加消費 = deltaQty > 0）
+  const over = calculateMaterialVarianceAdjustments({
+    plannedCs: 50,
+    actualCs: 52,
+    actualPiece: 0,
+    unitPerCs: 24,
+    boms: sampleBoms,
+  });
+  assert.equal(over.rows.find((r) => r.itemId === "carton")?.deltaQty, 2);
+  assert.equal(over.rows.find((r) => r.itemId === "pouch")?.deltaQty, 24);
+
+  // 端数パックあり（24個入り、6パック = 12個 = 0.5c/s）
+  const partial = calculateMaterialVarianceAdjustments({
+    plannedCs: 10,
+    actualCs: 9,
+    actualPiece: 6,
+    unitPerCs: 24,
+    boms: sampleBoms,
+  });
+  assert.equal(partial.actualEquivalentCs, 9.5);
+  assert.equal(partial.rows.find((r) => r.itemId === "carton")?.actualQty, 10); // Math.round(9.5)
+  assert.equal(partial.rows.find((r) => r.itemId === "pouch")?.actualQty, 114); // 9.5 * 12
+  assert.equal(partial.rows.find((r) => r.itemId === "tape")?.actualQty, 4.75); // 非materialは小数保持
+
+  // 計画と一致 → 差分0
+  const exact = calculateMaterialVarianceAdjustments({
+    plannedCs: 20,
+    actualCs: 20,
+    actualPiece: 0,
+    unitPerCs: 24,
+    boms: sampleBoms,
+  });
+  assert.equal(exact.rows.every((r) => r.deltaQty === 0), true);
+
+  // 破損等で実績消費を手入力上書きした際の差分
+  assert.equal(computeMaterialDelta(50, 50), 0);
+  assert.equal(computeMaterialDelta(50, 51), 1);
+  assert.equal(computeMaterialDelta(50, 48), -2);
+});
+

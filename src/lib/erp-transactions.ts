@@ -5,6 +5,7 @@ function isMissingRpcError(error: { code?: string; message?: string } | null): b
   if (!error) return false;
   return (
     error.code === "PGRST202" ||
+    error.code === "42883" ||
     Boolean(error.message && error.message.includes("Could not find the function"))
   );
 }
@@ -89,6 +90,57 @@ export async function startProductionPlanTx(plan: {
   }
 }
 
+export type MaterialAdjustmentInput = {
+  item_id: string;
+  planned_qty: number;
+  actual_qty: number;
+  /** actual_qty - planned_qty（正: 追加消費のため減算、負: 未使用分の戻し） */
+  delta_qty: number;
+  reason?: string;
+};
+
+async function applyMaterialVarianceAdjustments(
+  adjustments: MaterialAdjustmentInput[],
+  lotCode: string,
+): Promise<number> {
+  let appliedCount = 0;
+  for (const adj of adjustments) {
+    const delta = roundQuantity(adj.delta_qty, 4);
+    if (!adj.item_id || !Number.isFinite(delta) || delta === 0) continue;
+
+    const { data: stock, error: stockReadErr } = await supabase
+      .from("item_stocks")
+      .select("quantity")
+      .eq("item_id", adj.item_id)
+      .maybeSingle();
+    if (stockReadErr) {
+      throw new Error(`資材在庫の取得に失敗しました (${adj.item_id}): ${stockReadErr.message}`);
+    }
+
+    const currentQty = Number(stock?.quantity) || 0;
+    const afterQty = roundQuantity(currentQty - delta, 4);
+
+    const { error: stockErr } = await supabase
+      .from("item_stocks")
+      .upsert({ item_id: adj.item_id, quantity: afterQty }, { onConflict: "item_id" });
+    if (stockErr) {
+      throw new Error(`資材在庫の更新に失敗しました (${adj.item_id}): ${stockErr.message}`);
+    }
+
+    const { error: adjErr } = await supabase.from("inventory_adjustments").insert({
+      item_id: adj.item_id,
+      before_qty: currentQty,
+      after_qty: afterQty,
+      reason: adj.reason || `製造実績差分の資材調整 (Lot: ${lotCode})`,
+    });
+    if (adjErr) {
+      throw new Error(`資材調整履歴の登録に失敗しました (${adj.item_id}): ${adjErr.message}`);
+    }
+    appliedCount += 1;
+  }
+  return appliedCount;
+}
+
 /**
  * 製造完了トランザクション
  */
@@ -101,24 +153,73 @@ export async function completeProductionPlanTx(params: {
   unitPerCs: number;
   actualCs: number;
   actualPiece: number;
-}): Promise<number> {
-  const { data, error } = await supabase.rpc("complete_production_plan", {
+  materialAdjustments?: MaterialAdjustmentInput[];
+}): Promise<{ keepQuantityPacks: number; adjustedMaterialCount: number }> {
+  const defaultKeepPacks =
+    params.productId.startsWith("MA") || params.productId.startsWith("FD") ? 5 : 10;
+  const activeAdjustments = (params.materialAdjustments ?? []).filter(
+    (adj) => adj.item_id && Number.isFinite(adj.delta_qty) && roundQuantity(adj.delta_qty, 4) !== 0,
+  );
+  const rpcAdjustments = activeAdjustments.map((adj) => ({
+    item_id: adj.item_id,
+    planned_qty: adj.planned_qty,
+    actual_qty: adj.actual_qty,
+    delta_qty: roundQuantity(adj.delta_qty, 4),
+    reason: adj.reason || `製造実績差分の資材調整 (Lot: ${params.lotCode})`,
+  }));
+
+  // 1. 最新4引数RPC（資材差分調整まで1トランザクションで原子実行）
+  const { data: v2Data, error: v2Error } = await supabase.rpc("complete_production_plan", {
+    p_plan_id: params.planId,
+    p_actual_cs: params.actualCs,
+    p_actual_piece: params.actualPiece,
+    p_material_adjustments: rpcAdjustments,
+  });
+
+  if (!v2Error) {
+    return {
+      keepQuantityPacks: typeof v2Data === "number" ? v2Data : defaultKeepPacks,
+      adjustedMaterialCount: rpcAdjustments.length,
+    };
+  }
+  if (!isMissingRpcError(v2Error)) {
+    throw new Error(v2Error.message);
+  }
+
+  // 2. 旧3引数RPCが存在する環境（新マイグレーション未適用時）
+  const { data: legacyData, error: legacyError } = await supabase.rpc("complete_production_plan", {
     p_plan_id: params.planId,
     p_actual_cs: params.actualCs,
     p_actual_piece: params.actualPiece,
   });
 
-  if (!error) {
-    return typeof data === "number" ? data : params.productId.startsWith("MA") || params.productId.startsWith("FD") ? 5 : 10;
+  if (!legacyError) {
+    let adjustedMaterialCount = 0;
+    if (rpcAdjustments.length > 0) {
+      try {
+        adjustedMaterialCount = await applyMaterialVarianceAdjustments(
+          rpcAdjustments,
+          params.lotCode,
+        );
+      } catch (adjErr) {
+        const detail = adjErr instanceof Error ? adjErr.message : "不明なエラー";
+        throw new Error(
+          `製造完了と製品在庫加算は完了しましたが、資材差分調整でエラーが発生しました。在庫画面で確認してください: ${detail}`,
+        );
+      }
+    }
+    return {
+      keepQuantityPacks: typeof legacyData === "number" ? legacyData : defaultKeepPacks,
+      adjustedMaterialCount,
+    };
   }
-  if (!isMissingRpcError(error)) {
-    throw new Error(error.message);
+  if (!isMissingRpcError(legacyError)) {
+    throw new Error(legacyError.message);
   }
 
-  // Fallback
+  // 3. RPC未適用環境のフォールバック
   const totalActualPcs = displayToPcs(params.actualCs, params.actualPiece, params.unitPerCs);
-  const keepQuantityPacks =
-    params.productId.startsWith("MA") || params.productId.startsWith("FD") ? 5 : 10;
+  const keepQuantityPacks = defaultKeepPacks;
   const addPcsToStock = totalActualPcs - keepQuantityPacks * 2;
 
   if (addPcsToStock < 0) {
@@ -194,7 +295,22 @@ export async function completeProductionPlanTx(params: {
     console.error("キープサンプル登録エラー:", ksError);
   }
 
-  return keepQuantityPacks;
+  let adjustedMaterialCount = 0;
+  if (rpcAdjustments.length > 0) {
+    try {
+      adjustedMaterialCount = await applyMaterialVarianceAdjustments(
+        rpcAdjustments,
+        params.lotCode,
+      );
+    } catch (adjErr) {
+      const detail = adjErr instanceof Error ? adjErr.message : "不明なエラー";
+      throw new Error(
+        `製造完了と製品在庫加算は完了しましたが、資材差分調整でエラーが発生しました。在庫画面で確認してください: ${detail}`,
+      );
+    }
+  }
+
+  return { keepQuantityPacks, adjustedMaterialCount };
 }
 
 /**

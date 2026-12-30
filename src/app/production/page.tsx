@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -8,11 +8,19 @@ import { CalendarDays, Factory, Loader2, Lock, Plus } from "lucide-react";
 import { calculateExpiryDate, generateLotNumber } from "@/lib/lot-generator";
 import { useAuth } from "@/contexts/AuthContext";
 import { addDaysYMD, getMonthRange, getTodayString } from "@/lib/date-utils";
-import { pcsToDisplay, roundQuantity } from "@/lib/bom-calculator";
+import {
+  calculateMaterialVarianceAdjustments,
+  computeMaterialDelta,
+  pcsToDisplay,
+  roundQuantity,
+  type MaterialVarianceBomItem,
+  type MaterialVarianceRow,
+} from "@/lib/bom-calculator";
 import {
   cancelProductionPlanTx,
   completeProductionPlanTx,
   startProductionPlanTx,
+  type MaterialAdjustmentInput,
 } from "@/lib/erp-transactions";
 import { validatePositiveNumber, validateProductionCompletionInput } from "@/lib/validation";
 import { PlanCreatePanel } from "@/components/production/PlanCreatePanel";
@@ -66,6 +74,13 @@ export default function ProductionPage() {
   const [completionModalOpen, setCompletionModalOpen] = useState(false);
   const [actualCs, setActualCs] = useState<number | "">("");
   const [actualPiece, setActualPiece] = useState<number | "">("");
+  const [materialBoms, setMaterialBoms] = useState<MaterialVarianceBomItem[]>([]);
+  const [materialBomLoading, setMaterialBomLoading] = useState(false);
+  const [materialBomError, setMaterialBomError] = useState("");
+  const [autoAdjustMaterials, setAutoAdjustMaterials] = useState(true);
+  const [materialActualOverrides, setMaterialActualOverrides] = useState<Record<string, string>>(
+    {},
+  );
 
   const [eventModalOpen, setEventModalOpen] = useState(false);
   const [editingEvent, setEditingEvent] = useState<ProductionEvent | null>(null);
@@ -575,6 +590,31 @@ export default function ProductionPage() {
     }
   };
 
+  const materialVarianceRows = useMemo<MaterialVarianceRow[]>(() => {
+    if (!editingPlan || materialBoms.length === 0) return [];
+    const unitPerCs = editingPlan.products?.unit_per_cs || 24;
+    const base = calculateMaterialVarianceAdjustments({
+      plannedCs: editingPlan.planned_cs,
+      actualCs: actualCs === "" ? 0 : Number(actualCs),
+      actualPiece: actualPiece === "" ? 0 : Number(actualPiece),
+      unitPerCs,
+      boms: materialBoms,
+    });
+    return base.rows.map((row) => {
+      const overrideRaw = materialActualOverrides[row.itemId];
+      if (overrideRaw === undefined || overrideRaw.trim() === "") return row;
+      const parsed = Number(overrideRaw);
+      if (!Number.isFinite(parsed) || parsed < 0) return row;
+      const actualQty =
+        row.itemType === "material" ? Math.round(parsed) : roundQuantity(parsed, 4);
+      return {
+        ...row,
+        actualQty,
+        deltaQty: computeMaterialDelta(row.plannedQty, actualQty),
+      };
+    });
+  }, [editingPlan, materialBoms, actualCs, actualPiece, materialActualOverrides]);
+
   const openCompletionModal = (e: React.MouseEvent) => {
     e.stopPropagation();
     if (!editingPlan) return;
@@ -587,7 +627,47 @@ export default function ProductionPage() {
     const { cs, p } = pcsToDisplay(defaultPcs, unitPerCs);
     setActualCs(cs);
     setActualPiece(p);
+    setMaterialActualOverrides({});
+    setAutoAdjustMaterials(true);
+    setMaterialBoms([]);
+    setMaterialBomError("");
     setCompletionModalOpen(true);
+
+    if (!isSupabaseConfigured) {
+      setMaterialBomLoading(false);
+      return;
+    }
+
+    const targetProductId = editingPlan.product_id;
+    setMaterialBomLoading(true);
+    void (async () => {
+      try {
+        const { data, error } = await supabase
+          .from("bom")
+          .select("item_id, usage_rate, basis_type, items(name, item_type, unit)")
+          .eq("product_id", targetProductId);
+        if (error) throw error;
+        const normalized: MaterialVarianceBomItem[] = (data ?? []).map((row) => {
+          const itemObj = Array.isArray(row.items) ? row.items[0] : row.items;
+          return {
+            item_id: String(row.item_id ?? ""),
+            usage_rate: Number(row.usage_rate) || 0,
+            basis_type: String(row.basis_type ?? ""),
+            item_name: itemObj?.name ? String(itemObj.name) : String(row.item_id ?? ""),
+            item_type: itemObj?.item_type === "material" ? "material" : "raw_material",
+            unit: itemObj?.unit ? String(itemObj.unit) : "",
+          };
+        });
+        setMaterialBoms(normalized);
+      } catch (err) {
+        console.error("Material BOM fetch error:", err);
+        setMaterialBomError(
+          "資材BOMの取得に失敗しました。今回は自動調整なしで完了するか、再読み込みしてお試しください。",
+        );
+      } finally {
+        setMaterialBomLoading(false);
+      }
+    })();
   };
 
   const handleCompleteProductionWithActuals = async () => {
@@ -608,9 +688,36 @@ export default function ProductionPage() {
       return;
     }
 
+    let materialAdjustments: MaterialAdjustmentInput[] = [];
+    if (autoAdjustMaterials && !materialBomError && materialVarianceRows.length > 0) {
+      for (const row of materialVarianceRows) {
+        const overrideRaw = materialActualOverrides[row.itemId];
+        if (overrideRaw !== undefined && overrideRaw.trim() !== "") {
+          const parsed = Number(overrideRaw);
+          if (!Number.isFinite(parsed) || parsed < 0) {
+            alert(`「${row.itemName}」の実績消費量には0以上の数値を入力してください。`);
+            return;
+          }
+        }
+      }
+      const actualLabel =
+        validated.data.actualPiece > 0
+          ? `${validated.data.actualCs}c/s+${validated.data.actualPiece}p`
+          : `${validated.data.actualCs}c/s`;
+      materialAdjustments = materialVarianceRows
+        .filter((row) => row.deltaQty !== 0)
+        .map((row) => ({
+          item_id: row.itemId,
+          planned_qty: row.plannedQty,
+          actual_qty: row.actualQty,
+          delta_qty: row.deltaQty,
+          reason: `製造実績差分の資材調整 (Lot: ${editingPlan.lot_code}, 計画${editingPlan.planned_cs}c/s→実績${actualLabel})`,
+        }));
+    }
+
     setIsProcessing(true);
     try {
-      const keepQuantityPacks = await completeProductionPlanTx({
+      const { keepQuantityPacks, adjustedMaterialCount } = await completeProductionPlanTx({
         planId: editingPlan.id,
         productId: editingPlan.product_id,
         lotCode: editingPlan.lot_code,
@@ -619,14 +726,19 @@ export default function ProductionPage() {
         unitPerCs,
         actualCs: validated.data.actualCs,
         actualPiece: validated.data.actualPiece,
+        materialAdjustments,
       });
 
       setCompletionModalOpen(false);
       setEditingPlan(null);
       if (viewMode === "calendar") await fetchCalendarPlans();
       await fetchData();
+      const materialMsg =
+        adjustedMaterialCount > 0
+          ? `\n資材 ${adjustedMaterialCount}品目 の在庫差分を調整しました。`
+          : "";
       alert(
-        `製造完了！\nキープサンプルを ${keepQuantityPacks}パック 自動登録し、\n残りの実績を製品在庫に追加しました。`,
+        `製造完了！\nキープサンプルを ${keepQuantityPacks}パック 自動登録し、\n残りの実績を製品在庫に追加しました。${materialMsg}`,
       );
     } catch (err: unknown) {
       const message = err instanceof Error ? err.message : "不明なエラーが発生しました。";
@@ -831,6 +943,16 @@ export default function ProductionPage() {
         actualPiece={actualPiece}
         setActualPiece={setActualPiece}
         onCompleteProduction={() => void handleCompleteProductionWithActuals()}
+        materialVarianceRows={materialVarianceRows}
+        materialBomLoading={materialBomLoading}
+        materialBomError={materialBomError}
+        autoAdjustMaterials={autoAdjustMaterials}
+        setAutoAdjustMaterials={setAutoAdjustMaterials}
+        materialActualOverrides={materialActualOverrides}
+        onChangeMaterialActual={(itemId, val) =>
+          setMaterialActualOverrides((prev) => ({ ...prev, [itemId]: val }))
+        }
+        onResetMaterialOverrides={() => setMaterialActualOverrides({})}
         ordersModalOpen={ordersModalOpen}
         setOrdersModalOpen={setOrdersModalOpen}
         ordersModalDate={ordersModalDate}
