@@ -11,6 +11,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Search, Loader2, Package, Truck, Factory, LineChart, Eye, FileSpreadsheet, Lock, CheckCircle2, AlertCircle, QrCode, Printer } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { parseLocalDate } from "@/lib/date-utils";
+import { parseLotFromQrText } from "@/lib/erp-extensions";
 
 type TraceResult = {
     lotCode: string;
@@ -244,9 +245,10 @@ export default function TraceabilityPage() {
                             const codes = await detector.detect(videoRef.current);
                             const value = codes.find((c) => c.rawValue)?.rawValue?.trim();
                             if (value) {
+                                const parsedLot = parseLotFromQrText(value);
                                 setQrOpen(false);
-                                setSearchLot(value);
-                                void handleSearch(value);
+                                setSearchLot(parsedLot);
+                                void handleSearch(parsedLot);
                                 return;
                             }
                         } catch {

@@ -14,6 +14,7 @@ import { useAuth } from "@/contexts/AuthContext";
 import HaccpPrintHeader from "@/components/HaccpPrintHeader";
 import { generateLotNumber } from "@/lib/lot-generator";
 import { getTodayString } from "@/lib/date-utils";
+import { KeepSampleScheduleTab } from "@/components/keep-samples/KeepSampleScheduleTab";
 
 type KeepSample = { id: string; lot_code: string; product_id: string; management_no: string; saved_quantity: number; production_date: string; expiry_date: string; used_quantity: number; usage_purpose: string; used_date: string; products?: { name: string; variant_name: string }; };
 type Product = { id: string; name: string; variant_name: string; };
@@ -872,6 +873,7 @@ export default function KeepSamplesPage() {
       <Tabs defaultValue="list" className="w-full">
         <TabsList className="mb-6 bg-slate-200/80 p-1.5 rounded-xl flex w-max">
           <TabsTrigger value="list" className="font-bold py-2.5 px-6 rounded-lg data-[state=active]:bg-white data-[state=active]:text-blue-700 data-[state=active]:shadow-sm">記録一覧 ＆ 手動登録</TabsTrigger>
+          <TabsTrigger value="schedule" className="font-bold py-2.5 px-6 rounded-lg data-[state=active]:bg-white data-[state=active]:text-blue-700 data-[state=active]:shadow-sm">経時検査スケジュール</TabsTrigger>
           {canEdit && <TabsTrigger value="import" className="font-bold py-2.5 px-6 rounded-lg data-[state=active]:bg-white data-[state=active]:text-blue-700 data-[state=active]:shadow-sm">過去データ一括登録 (CSV)</TabsTrigger>}
         </TabsList>
 
@@ -979,6 +981,10 @@ export default function KeepSamplesPage() {
               </TableBody>
             </Table>
           </div>
+        </TabsContent>
+
+        <TabsContent value="schedule" className="mt-0">
+          <KeepSampleScheduleTab samples={samples} />
         </TabsContent>
 
         <TabsContent value="import" className="mt-0">

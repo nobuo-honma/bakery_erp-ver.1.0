@@ -15,12 +15,14 @@ import {
   Lock,
   Play,
   Printer,
+  QrCode,
   Trash2,
   Truck,
 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { pcsToDisplay, type MaterialVarianceRow } from "@/lib/bom-calculator";
 import { parseLocalDate } from "@/lib/date-utils";
+import { ProductTagPrintDialog } from "@/components/production/ProductTagPrintDialog";
 import {
   buildWeighingSheet,
   calculateYieldMetrics,
@@ -133,6 +135,7 @@ export function ProductionDialogs({
   const [weighingLoading, setWeighingLoading] = useState(false);
   const [weighingRows, setWeighingRows] = useState<WeighingSheetRow[]>([]);
   const [weighingError, setWeighingError] = useState("");
+  const [tagPrintOpen, setTagPrintOpen] = useState(false);
 
   const handleOpenWeighingSheet = async () => {
     if (!editingPlan) return;
@@ -342,15 +345,27 @@ export function ProductionDialogs({
                 />
               </div>
 
-              <Button
-                type="button"
-                variant="outline"
-                onClick={() => void handleOpenWeighingSheet()}
-                className="w-full border-indigo-200 bg-indigo-50/50 text-indigo-800 hover:bg-indigo-100 font-bold h-10"
-              >
-                <ClipboardList className="h-4 w-4 mr-2" />
-                仕込み計量シートを開く（BOM展開・印刷）
-              </Button>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => void handleOpenWeighingSheet()}
+                  className="w-full border-indigo-200 bg-indigo-50/50 text-indigo-800 hover:bg-indigo-100 font-bold h-10 text-xs"
+                >
+                  <ClipboardList className="h-4 w-4 mr-1.5" />
+                  仕込み計量シート
+                </Button>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setTagPrintOpen(true)}
+                  disabled={!editingPlan.lot_code}
+                  className="w-full border-blue-200 bg-blue-50/50 text-blue-800 hover:bg-blue-100 font-bold h-10 text-xs"
+                >
+                  <QrCode className="h-4 w-4 mr-1.5" />
+                  現品票・パレット札 (QR)
+                </Button>
+              </div>
 
               {canEdit && (
                 <div className="pt-4 border-t flex flex-col gap-3">
@@ -874,6 +889,12 @@ export function ProductionDialogs({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ProductTagPrintDialog
+        open={tagPrintOpen}
+        onOpenChange={setTagPrintOpen}
+        plan={editingPlan}
+      />
     </div>
   );
 }

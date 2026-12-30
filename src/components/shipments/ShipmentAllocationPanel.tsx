@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { ArrowRight, Loader2, Lock, Sparkles, Truck } from "lucide-react";
+import { ArrowRight, Loader2, Lock, QrCode, Sparkles, Truck } from "lucide-react";
 import { displayToPcs, pcsToDisplay } from "@/lib/bom-calculator";
 import { parseLocalDate } from "@/lib/date-utils";
 import {
@@ -15,6 +15,7 @@ import {
   formatRemainingShelfLife,
   proposeFefoAllocation,
 } from "@/lib/bakery-domain";
+import { QrInspectionDialog } from "@/components/shipments/QrInspectionDialog";
 import type { ShipmentOrderGroup, ShipmentProductStock } from "@/components/shipments/types";
 
 export function ShipmentAllocationPanel({
@@ -49,6 +50,7 @@ export function ShipmentAllocationPanel({
   onSaveShipment: () => void;
 }) {
   const [minRemainingMonths, setMinRemainingMonths] = useState<number>(0);
+  const [qrInspectOpen, setQrInspectOpen] = useState(false);
 
   const handleProposeFefo = () => {
     if (!selectedGroup) return;
@@ -164,15 +166,28 @@ export function ShipmentAllocationPanel({
                     <option value={60}>5年以上</option>
                   </select>
                 </div>
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={handleProposeFefo}
-                  className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold h-8 text-xs shadow-sm"
-                >
-                  <Sparkles className="w-3.5 h-3.5 mr-1.5" />
-                  FEFOで仮引当を提案
-                </Button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setQrInspectOpen(true)}
+                    disabled={!hasAnyInput}
+                    className="border-slate-300 bg-white text-slate-700 hover:bg-slate-100 font-bold h-8 text-xs shadow-sm"
+                  >
+                    <QrCode className="w-3.5 h-3.5 mr-1.5" />
+                    QR出荷検品
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={handleProposeFefo}
+                    className="bg-indigo-600 hover:bg-indigo-700 text-white font-bold h-8 text-xs shadow-sm"
+                  >
+                    <Sparkles className="w-3.5 h-3.5 mr-1.5" />
+                    FEFOで仮引当を提案
+                  </Button>
+                </div>
               </div>
             )}
           </div>
@@ -382,6 +397,13 @@ export function ShipmentAllocationPanel({
           </p>
         </div>
       )}
+      <QrInspectionDialog
+        open={qrInspectOpen}
+        onOpenChange={setQrInspectOpen}
+        selectedGroup={selectedGroup}
+        groupedStocks={groupedStocks}
+        shipInputs={shipInputs}
+      />
     </Card>
   );
 }

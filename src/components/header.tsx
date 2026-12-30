@@ -22,6 +22,7 @@ import {
   Search,
   AlertTriangle,
   Loader2,
+  BarChart3,
 } from "lucide-react";
 import Link from "next/link";
 import { useState, useSyncExternalStore } from "react";
@@ -40,6 +41,7 @@ const MENU_ITEMS = [
   { title: "ダッシュボード", href: "/", label: "ホーム", icon: Home },
   { title: "受注管理", href: "/orders", label: "受注", icon: ShoppingCart },
   { title: "製造管理", href: "/production", label: "製造", icon: Factory },
+  { title: "月次レポート", href: "/reports", label: "レポート", icon: BarChart3 },
   { title: "在庫管理", href: "/inventory", label: "在庫", icon: Package },
   { title: "キープサンプル", href: "/keep-samples", label: "サンプル", icon: Beaker },
   { title: "入荷管理", href: "/arrivals", label: "入荷", icon: ArrowDownToLine },

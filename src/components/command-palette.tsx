@@ -18,6 +18,7 @@ import {
   Truck,
   Users,
   FileSearch,
+  BarChart3,
 } from "lucide-react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -46,6 +47,7 @@ const NAV_ENTRIES: NavEntry[] = [
   { title: "ダッシュボード", href: "/", keywords: "home ホーム 概要 アラート", icon: Home },
   { title: "受注管理", href: "/orders", keywords: "orders 注文 ガント", icon: ShoppingCart },
   { title: "製造管理", href: "/production", keywords: "production 計画 Lot 計量", icon: Factory },
+  { title: "月次レポート (原価・歩留まり・資材ロス)", href: "/reports", keywords: "report レポート 原価 歩留まり ロス 月次", icon: BarChart3 },
   { title: "在庫管理・棚卸", href: "/inventory", keywords: "inventory stock 棚卸 予測", icon: Package },
   { title: "キープサンプル", href: "/keep-samples", keywords: "sample QR ラベル", icon: Beaker },
   { title: "入荷管理・発注", href: "/arrivals", keywords: "arrivals 発注 受入", icon: ArrowDownToLine },

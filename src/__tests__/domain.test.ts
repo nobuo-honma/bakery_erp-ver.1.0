@@ -20,6 +20,14 @@ import {
   formatRemainingShelfLife,
   proposeFefoAllocation,
 } from "@/lib/bakery-domain";
+import {
+  addMonthsYMD,
+  buildKeepSampleSchedule,
+  buildLotQrPayload,
+  calculateMonthlyProductionReport,
+  evaluateInspectionStatuses,
+  parseLotFromQrText,
+} from "@/lib/erp-extensions";
 
 test("date-utils: ローカル日付の正規化と加算がUTCずれしない", () => {
   assert.equal(normalizeDateStr("2026-4-5"), "2026-04-05");
@@ -204,4 +212,206 @@ test("bom-calculator: 製造実績に応じたケース基準資材の差分調�
   assert.equal(computeMaterialDelta(50, 51), 1);
   assert.equal(computeMaterialDelta(50, 48), -2);
 });
+
+test("erp-extensions: 月加算の月末丸めとQRペイロード生成・抽出", () => {
+  assert.equal(addMonthsYMD("2026-08-31", 6), "2027-02-28");
+  assert.equal(addMonthsYMD("2024-02-29", 12), "2025-02-28");
+  assert.equal(addMonthsYMD("2026-01-15", 66), "2031-07-15");
+
+  const qrUrl = buildLotQrPayload("スB26SB", "https://example.com/");
+  assert.equal(qrUrl, "https://example.com/traceability?lot=%E3%82%B9B26SB");
+  assert.equal(parseLotFromQrText(qrUrl), "スB26SB");
+  assert.equal(parseLotFromQrText("/traceability?lot=13B26YC50&foo=1"), "13B26YC50");
+  assert.equal(parseLotFromQrText('{"lotCode":"26MA03"}'), "26MA03");
+  assert.equal(parseLotFromQrText("スB26SB / 2031-08-01 / 10個\n備考"), "スB26SB");
+  assert.equal(parseLotFromQrText("  PLAIN-LOT-01  "), "PLAIN-LOT-01");
+  assert.equal(buildLotQrPayload("  "), "");
+});
+
+test("erp-extensions: 月次原価・歩留まり・資材ロス集計", () => {
+  const report = calculateMonthlyProductionReport({
+    plans: [
+      {
+        id: "p1",
+        product_id: "SB",
+        lot_code: "LOT-001",
+        production_date: "2026-12-10",
+        production_kg: 100,
+        planned_cs: 10,
+        planned_units: 240,
+        actual_cs: 9,
+        actual_piece: 6, // 9*24 + 12 = 228個 = 9.5c/s
+        status: "completed",
+        products: { name: "保存パン", variant_name: "黒糖", unit_per_cs: 24 },
+      },
+      {
+        id: "p2",
+        product_id: "SB",
+        lot_code: "LOT-002",
+        production_date: "2026-12-12",
+        production_kg: 50,
+        planned_cs: 5,
+        status: "planned", // 完了以外は集計対象外
+        products: { name: "保存パン", variant_name: "黒糖", unit_per_cs: 24 },
+      },
+    ],
+    boms: [
+      { product_id: "SB", item_id: "flour", usage_rate: 0.5, basis_type: "production_qty" },
+      { product_id: "SB", item_id: "box", usage_rate: 1, basis_type: "cs_qty" },
+      { product_id: "SB", item_id: "seal", usage_rate: 12, basis_type: "cs_qty" },
+    ],
+    items: [
+      { id: "flour", name: "強力粉", item_type: "raw_material", unit: "kg", unit_price: 200 },
+      { id: "box", name: "段ボール箱", item_type: "material", unit: "枚", unit_price: 100 },
+      { id: "seal", name: "シール", item_type: "material", unit: "枚", unit_price: 0 }, // 単価未設定
+    ],
+    adjustments: [
+      {
+        item_id: "box",
+        before_qty: 10,
+        after_qty: 8, // 2枚追加消費（ロス）= 200円
+        reason: "製造実績差分の資材調整 (Lot: LOT-001)",
+      },
+      {
+        item_id: "box",
+        before_qty: 8,
+        after_qty: 9, // 1枚戻し = 100円
+        reason: "製造実績差分の資材調整 (Lot: LOT-001)",
+      },
+    ],
+  });
+
+  assert.equal(report.planCount, 1);
+  assert.equal(report.totalPlannedPcs, 240);
+  assert.equal(report.totalActualPcs, 228);
+  assert.equal(report.totalActualCs, 9.5);
+  assert.equal(report.avgYieldPercent, 95);
+  assert.equal(report.totalRawMaterialCost, 10000); // 100 * 0.5 * 200
+  assert.equal(report.totalPackagingCost, 950); // 9.5 * 1 * 100
+  assert.equal(report.totalEstimatedCost, 10950);
+  assert.equal(report.totalMaterialLossCost, 200);
+  assert.equal(report.totalMaterialReturnCost, 100);
+  assert.equal(report.missingPriceItemCount, 1);
+  assert.equal(report.byProduct[0].hasMissingUnitPrice, true);
+});
+
+test("erp-extensions: キープサンプル定期経時検査スケジュール", () => {
+  const result = buildKeepSampleSchedule({
+    samples: [
+      {
+        id: "s1",
+        management_no: "KS-001",
+        lot_code: "LOT-A",
+        production_date: "2025-12-01",
+        expiry_date: "2031-06-01",
+        saved_quantity: 10,
+        used_quantity: 0,
+        products: { name: "保存パン", variant_name: "プレーン" },
+      },
+      {
+        id: "s2",
+        management_no: "KS-002",
+        lot_code: "LOT-USED",
+        production_date: "2024-01-01",
+        expiry_date: "2029-07-01",
+        saved_quantity: 5,
+        used_quantity: 5, // 残0なので除外
+      },
+      {
+        id: "s3",
+        management_no: "KS-003",
+        lot_code: "LOT-DONE",
+        production_date: "2025-12-20",
+        expiry_date: "2031-06-20",
+        saved_quantity: 6,
+        used_quantity: 1,
+      },
+    ],
+    sensoryTests: [
+      // 製造直後の検査は45日前ウィンドウ外のため1年検査完了と誤判定されないこと
+      { lot_code: "LOT-A", test_date: "2025-12-02" },
+      // 1年検査の45日ウィンドウ内のため完了扱い
+      { lot_code: "LOT-DONE", test_date: "2026-12-01" },
+    ],
+    baseDate: "2026-12-28",
+    dueSoonDays: 30,
+  });
+
+  const lotA1y = result.entries.find((e) => e.lotCode === "LOT-A" && e.milestoneMonths === 12);
+  assert.equal(lotA1y?.status, "overdue");
+  assert.equal(lotA1y?.matchedTestDate, null);
+
+  const lotDone1y = result.entries.find((e) => e.lotCode === "LOT-DONE" && e.milestoneMonths === 12);
+  assert.equal(lotDone1y?.status, "completed");
+  assert.equal(lotDone1y?.matchedTestDate, "2026-12-01");
+
+  assert.equal(result.entries.some((e) => e.lotCode === "LOT-USED"), false);
+  assert.equal(result.overdueCount, 1);
+  assert.equal(result.completedCount, 1);
+});
+
+test("erp-extensions: 設備校正・点検期限アラート一元判定", () => {
+  const res = evaluateInspectionStatuses(
+    [
+      {
+        key: "scale",
+        code: "YO-15",
+        title: "電子はかり点検",
+        href: "/scale-checks",
+        cadence: "daily",
+        cadenceLabel: "毎日",
+        lastCheckDate: "2026-12-28",
+        hasNgAlert: true,
+        ngDetail: "誤差±0.2g超過あり",
+      },
+      {
+        key: "area",
+        code: "YO-21",
+        title: "清掃チェック表",
+        href: "/area-cleaning-checks",
+        cadence: "daily",
+        cadenceLabel: "毎日",
+        lastCheckDate: "2026-12-28",
+      },
+      {
+        key: "cleaning",
+        code: "YO-22",
+        title: "清掃・点検チェック表",
+        href: "/cleaning-checks",
+        cadence: "daily",
+        cadenceLabel: "毎日",
+        lastCheckDate: "2026-12-27",
+      },
+      {
+        key: "facility",
+        code: "YO-26",
+        title: "施設設備チェック表",
+        href: "/facility-checks",
+        cadence: "daily",
+        cadenceLabel: "毎日",
+        lastCheckDate: "2026-12-20",
+      },
+      {
+        key: "receiving",
+        code: "YO-14",
+        title: "原材料受入台帳",
+        href: "/material-receiving",
+        cadence: "as_needed",
+        cadenceLabel: "随時",
+        lastCheckDate: "2026-12-25",
+      },
+    ],
+    "2026-12-28",
+  );
+
+  assert.equal(res.ngAlertCount, 1);
+  assert.equal(res.okCount, 1);
+  assert.equal(res.missingCount, 1);
+  assert.equal(res.overdueCount, 1);
+  assert.deepEqual(
+    res.items.map((i) => i.level),
+    ["ng_alert", "overdue", "missing_today", "ok", "reference"],
+  );
+});
+
 

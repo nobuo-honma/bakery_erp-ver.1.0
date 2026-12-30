@@ -12,6 +12,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { FileText, Plus, ExternalLink, Edit, Trash2, Loader2, Save, Lock, Search, ShieldCheck, ClipboardCheck, Building2, Wrench, Sparkles, ShieldAlert, ArrowRight, Trash, Eye, PackageOpen, Box, LineChart, GitMerge } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import Link from "next/link";
+import { InspectionAlertBoard } from "@/components/haccp/InspectionAlertBoard";
 
 // ==========================================
 // HACCP資料 (既存の機能) の型定義
@@ -150,6 +151,7 @@ export default function HaccpPortalPage() {
                     ポータル (記録表へのリンク集)
                 ========================================================= */}
                 <TabsContent value="portal" className="mt-0">
+                    <InspectionAlertBoard />
                     <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
 
                         <Link href="/cleaning-checks" className="block group">
