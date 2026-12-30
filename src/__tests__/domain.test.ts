@@ -28,6 +28,11 @@ import {
   evaluateInspectionStatuses,
   parseLotFromQrText,
 } from "@/lib/erp-extensions";
+import {
+  buildOrderShipmentSheetSummaries,
+  buildShipmentSheetQrPayload,
+  parseShipmentQrTarget,
+} from "@/lib/shipment-sheet";
 
 test("date-utils: ローカル日付の正規化と加算がUTCずれしない", () => {
   assert.equal(normalizeDateStr("2026-4-5"), "2026-04-05");
@@ -413,5 +418,124 @@ test("erp-extensions: 設備校正・点検期限アラート一元判定", () =
     ["ng_alert", "overdue", "missing_today", "ok", "reference"],
   );
 });
+
+test("shipment-sheet: 受注QRペイロード生成・解析と複数ロット内訳集計", () => {
+  const url = buildShipmentSheetQrPayload({
+    origin: "https://example.com",
+    basePath: "/BAKERY-ERP",
+    customerOrderNo: "PO-2026-001",
+    shipDate: "2026-12-30T13:00:00",
+  });
+  assert.equal(
+    url,
+    "https://example.com/BAKERY-ERP/shipments/sheet?order=PO-2026-001&date=2026-12-30",
+  );
+  assert.deepEqual(parseShipmentQrTarget(url), {
+    kind: "order",
+    customerOrderNo: "PO-2026-001",
+    shipDate: "2026-12-30",
+  });
+
+  const orderIdUrl = buildShipmentSheetQrPayload({
+    origin: "https://example.com",
+    orderId: "ord-2026-01-abc-999",
+    shipDate: "2026-12-30",
+  });
+  assert.deepEqual(parseShipmentQrTarget(orderIdUrl), {
+    kind: "orderId",
+    orderId: "ord-2026-01",
+    shipDate: "2026-12-30",
+  });
+
+  assert.deepEqual(parseShipmentQrTarget("https://example.com/traceability?lot=%E3%82%A2A26C3"), {
+    kind: "lot",
+    lotCode: "アA26C3",
+  });
+  assert.deepEqual(parseShipmentQrTarget('{"orderNo":"PO-999","date":"2026-12-30"}'), {
+    kind: "order",
+    customerOrderNo: "PO-999",
+    shipDate: "2026-12-30",
+  });
+  assert.deepEqual(parseShipmentQrTarget("アA26C3"), {
+    kind: "lot",
+    lotCode: "アA26C3",
+  });
+
+  // C3 が 80c/s（24個/cs = 1920個）の受注に対し、3ロットで出荷
+  const summaries = buildOrderShipmentSheetSummaries([
+    {
+      id: "s1",
+      order_id: "ord-c3",
+      ship_date: "2026-12-30T13:00:00",
+      lot_code: "アA26C3",
+      qty_cs: 25,
+      qty_piece: 0,
+      status: "shipped",
+      orders: {
+        product_id: "C3",
+        quantity: 80 * 24,
+        desired_ship_date: "2026-12-31",
+        planned_ship_date: "2026-12-30",
+        customer_order_no: "PO-2026-001",
+        customers: { name: "〇〇市 防災課" },
+        products: { name: "保存パン", variant_name: "チョコ", unit_per_cs: 24 },
+      },
+    },
+    {
+      id: "s2",
+      order_id: "ord-c3",
+      ship_date: "2026-12-30T13:00:00",
+      lot_code: "イA26C3",
+      qty_cs: 35,
+      qty_piece: 0,
+      status: "shipped",
+      orders: {
+        product_id: "C3",
+        quantity: 80 * 24,
+        desired_ship_date: "2026-12-31",
+        planned_ship_date: "2026-12-30",
+        customer_order_no: "PO-2026-001",
+        customers: { name: "〇〇市 防災課" },
+        products: { name: "保存パン", variant_name: "チョコ", unit_per_cs: 24 },
+      },
+    },
+    {
+      id: "s3",
+      order_id: "ord-c3",
+      ship_date: "2026-12-30T13:00:00",
+      lot_code: "ウA26C3",
+      qty_cs: 20,
+      qty_piece: 0,
+      status: "shipped",
+      orders: {
+        product_id: "C3",
+        quantity: 80 * 24,
+        desired_ship_date: "2026-12-31",
+        planned_ship_date: "2026-12-30",
+        customer_order_no: "PO-2026-001",
+        customers: { name: "〇〇市 防災課" },
+        products: { name: "保存パン", variant_name: "チョコ", unit_per_cs: 24 },
+      },
+    },
+  ]);
+
+  assert.equal(summaries.length, 1);
+  assert.equal(summaries[0].totalLotEntries, 3);
+  const c3 = summaries[0].products[0];
+  assert.equal(c3.productId, "C3");
+  assert.equal(c3.orderedCs, 80);
+  assert.equal(c3.shippedCs, 80);
+  assert.equal(c3.variancePcs, 0);
+  assert.equal(c3.status, "matched");
+  assert.deepEqual(
+    c3.lots.map((l) => ({ lot: l.lotCode, cs: l.qtyCs, pct: l.sharePercent })),
+    [
+      { lot: "アA26C3", cs: 25, pct: 31.3 },
+      { lot: "イA26C3", cs: 35, pct: 43.8 },
+      { lot: "ウA26C3", cs: 20, pct: 25 },
+    ],
+  );
+});
+
 
 

@@ -1,11 +1,12 @@
 "use client";
 
 import { useEffect, useState, useCallback, useMemo } from "react";
+import Link from "next/link";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Truck, Loader2, Lock, FileText } from "lucide-react";
+import { Truck, Loader2, Lock, FileText, QrCode } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
 import { displayToPcs, pcsToDisplay } from "@/lib/bom-calculator";
 import { getTodayString, parseLocalDate } from "@/lib/date-utils";
@@ -95,7 +96,7 @@ export default function ShipmentsPage() {
     const { data: sData } = await supabase
       .from("shipments")
       .select(
-        "*, orders(product_id, desired_ship_date, planned_ship_date, customer_order_no, customers(name), products(name, variant_name, unit_per_cs))",
+        "*, orders(product_id, quantity, desired_ship_date, planned_ship_date, customer_order_no, customers(name), products(name, variant_name, unit_per_cs))",
       )
       .order("ship_date", { ascending: false })
       .limit(100);
@@ -281,12 +282,22 @@ export default function ShipmentsPage() {
             </Badge>
           )}
         </div>
-        <Button
-          onClick={() => setViewMode("print")}
-          className="bg-slate-800 hover:bg-slate-900 text-white font-bold shadow-sm h-12 md:h-10"
-        >
-          <FileText className="h-4 w-4 mr-2" /> 出荷実績から管理票(PDF)を作成
-        </Button>
+        <div className="flex flex-wrap items-center gap-2">
+          <Link href="/shipments/sheet">
+            <Button
+              variant="outline"
+              className="border-blue-300 bg-white text-blue-700 hover:bg-blue-50 font-bold shadow-sm h-12 md:h-10"
+            >
+              <QrCode className="h-4 w-4 mr-2" /> QRで出荷管理表を表示
+            </Button>
+          </Link>
+          <Button
+            onClick={() => setViewMode("print")}
+            className="bg-slate-800 hover:bg-slate-900 text-white font-bold shadow-sm h-12 md:h-10"
+          >
+            <FileText className="h-4 w-4 mr-2" /> 出荷実績から管理票(PDF)を作成
+          </Button>
+        </div>
       </div>
 
       <div className="flex flex-col lg:flex-row gap-6">

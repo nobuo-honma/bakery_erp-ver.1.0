@@ -52,6 +52,7 @@ const NAV_ENTRIES: NavEntry[] = [
   { title: "キープサンプル", href: "/keep-samples", keywords: "sample QR ラベル", icon: Beaker },
   { title: "入荷管理・発注", href: "/arrivals", keywords: "arrivals 発注 受入", icon: ArrowDownToLine },
   { title: "出荷管理", href: "/shipments", keywords: "shipments FEFO 引当 出荷", icon: Truck },
+  { title: "QR出荷管理表 (複数ロット内訳)", href: "/shipments/sheet", keywords: "shipments sheet qr 複数ロット 出荷管理表 YO-29", icon: Truck },
   { title: "加熱記録(フジスチーミー)", href: "/fuji-steamy", keywords: "fuji steamy CSV 加熱", icon: LineChart },
   { title: "トレース (追跡)", href: "/traceability", keywords: "trace lot qr 監査", icon: Search },
   { title: "マスタ管理", href: "/master", keywords: "master bom 製品 出荷先", icon: Database },

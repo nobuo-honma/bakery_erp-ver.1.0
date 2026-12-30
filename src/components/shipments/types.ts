@@ -31,6 +31,7 @@ export type ShipmentItem = {
   status: string;
   orders?: {
     product_id: string;
+    quantity?: number;
     desired_ship_date: string;
     planned_ship_date: string;
     customer_order_no?: string;
@@ -52,6 +53,7 @@ export type ShipmentOrderGroup = {
 export type ShipmentPrintGroup = {
   customerName: string;
   customerOrderNo: string;
+  orderId?: string;
   shipDate: string;
   desiredShipDate: string;
   shipments: ShipmentItem[];

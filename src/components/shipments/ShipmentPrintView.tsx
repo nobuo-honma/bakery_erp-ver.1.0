@@ -1,10 +1,13 @@
 "use client";
 
 import type { CSSProperties } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { ArrowLeft, Printer } from "lucide-react";
 import { formatCsAndP } from "@/lib/bom-calculator";
 import { parseLocalDate } from "@/lib/date-utils";
+import { buildShipmentSheetQrPayload } from "@/lib/shipment-sheet";
+import { ShipmentTicketQr } from "@/components/shipments/ShipmentTicketQr";
 import type {
   ShipmentItem,
   ShipmentPrintGroup,
@@ -72,6 +75,12 @@ export function ShipmentPrintView({
   onChangeFilterPrintDate: (date: string) => void;
   onBack: () => void;
 }) {
+  const [origin, setOrigin] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => setOrigin(window.location.origin), 0);
+    return () => window.clearTimeout(timer);
+  }, []);
+
   const pGroups: Record<string, ShipmentPrintGroup> = {};
 
   filteredShipments.forEach((s) => {
@@ -86,6 +95,7 @@ export function ShipmentPrintView({
       pGroups[groupKey] = {
         customerName: s.orders?.customers?.name || "",
         customerOrderNo: s.orders?.customer_order_no || "",
+        orderId: s.order_id,
         shipDate: s.ship_date,
         desiredShipDate: s.orders?.desired_ship_date || "",
         shipments: [],
@@ -206,13 +216,28 @@ export function ShipmentPrintView({
             const rows = group?.rows || [];
             const shipNotes = group?.customerOrderNo ? `発注№: ${group.customerOrderNo}` : "";
 
+            const qrPayload = group
+              ? buildShipmentSheetQrPayload({
+                  origin,
+                  basePath: process.env.NEXT_PUBLIC_BASE_PATH || "",
+                  customerOrderNo: group.customerOrderNo,
+                  shipDate: group.shipDate,
+                  orderId: group.orderId,
+                })
+              : "";
+
             return (
               <div
                 key={group?.key || gIdx}
                 className="flex-1 flex flex-col justify-between relative overflow-hidden py-1 border-b last:border-b-0 border-dashed border-slate-300"
               >
-                <div className="relative flex justify-end items-end shrink-0">
-                  <h1 className="absolute left-[45%] -translate-x-1/2 text-2xl font-bold tracking-[0.4em] whitespace-nowrap">
+                <div className="relative flex justify-between items-end shrink-0 gap-2">
+                  <div className="w-14 shrink-0 flex justify-start">
+                    {qrPayload && (
+                      <ShipmentTicketQr payload={qrPayload} size={42} label="管理表QR" />
+                    )}
+                  </div>
+                  <h1 className="absolute left-[47%] -translate-x-1/2 bottom-1 text-2xl font-bold tracking-[0.4em] whitespace-nowrap">
                     出 荷 管 理 票
                   </h1>
                   <table className="border-collapse border border-black text-center text-[7px] leading-tight w-48 shrink-0">
