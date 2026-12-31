@@ -33,6 +33,12 @@ import {
   buildShipmentSheetQrPayload,
   parseShipmentQrTarget,
 } from "@/lib/shipment-sheet";
+import {
+  buildTotalPickingList,
+  evaluateAllocationCompleteness,
+  evaluateOrderReadiness,
+  isCarriedOverFromPreviousMonth,
+} from "@/lib/shipment-workflow";
 
 test("date-utils: ローカル日付の正規化と加算がUTCずれしない", () => {
   assert.equal(normalizeDateStr("2026-4-5"), "2026-04-05");
@@ -537,5 +543,109 @@ test("shipment-sheet: 受注QRペイロード生成・解析と複数ロット�
   );
 });
 
+test("shipment-workflow: 在庫充足判定・前月繰越・分納判定・まとめピッキング集計", () => {
+  // #1 在庫充足判定
+  assert.equal(
+    evaluateOrderReadiness({
+      items: [{ id: "o1", product_id: "C3", quantity: 240, status: "received" }],
+      stockByProductId: { C3: 240 },
+    }).status,
+    "ready",
+  );
+  assert.equal(
+    evaluateOrderReadiness({
+      items: [{ id: "o1", product_id: "C3", quantity: 240, status: "received" }],
+      stockByProductId: { C3: 100 },
+    }).status,
+    "shortage",
+  );
+  assert.equal(
+    evaluateOrderReadiness({
+      items: [{ id: "o1", product_id: "C3", quantity: 240, status: "in_production" }],
+      stockByProductId: { C3: 100 },
+    }).status,
+    "in_production",
+  );
+  assert.equal(
+    evaluateOrderReadiness({
+      items: [{ id: "o1", product_id: "C3", quantity: 240, status: "received" }],
+      stockByProductId: { C3: 0 },
+      hasProductionPlan: true,
+    }).status,
+    "in_production",
+  );
 
+  // #2 前月繰越判定
+  assert.equal(isCarriedOverFromPreviousMonth("2026-11-30", "2026-12-05"), true);
+  assert.equal(isCarriedOverFromPreviousMonth("2026-12-01", "2026-12-05"), false);
+  assert.equal(isCarriedOverFromPreviousMonth("", "2026-12-05"), false);
 
+  // #2 分納（全数一致/一部不足）判定
+  const partial = evaluateAllocationCompleteness({
+    orders: [
+      { id: "o1", product_id: "C3", quantity: 80 * 24, products: { name: "保存パン", unit_per_cs: 24 } },
+    ],
+    groupedStocks: { C3: [{ id: "st1" }, { id: "st2" }] },
+    shipInputs: { st1: { cs: 25, p: "" }, st2: { cs: 35, p: "" } },
+  });
+  assert.equal(partial.isPartial, true);
+  assert.equal(partial.allFulfilled, false);
+  assert.equal(partial.totalShortagePcs, 20 * 24);
+  assert.equal(partial.shortageLines[0].formattedShortage, "20 c/s");
+
+  const full = evaluateAllocationCompleteness({
+    orders: [
+      { id: "o1", product_id: "C3", quantity: 80 * 24, products: { name: "保存パン", unit_per_cs: 24 } },
+    ],
+    groupedStocks: { C3: [{ id: "st1" }, { id: "st2" }] },
+    shipInputs: { st1: { cs: 25, p: "" }, st2: { cs: 55, p: "" } },
+  });
+  assert.equal(full.allFulfilled, true);
+  assert.equal(full.isPartial, false);
+
+  // #5 まとめピッキング表（同日合算 + FEFO推奨Lot）
+  const picking = buildTotalPickingList({
+    targetDate: "2026-12-30",
+    orderGroups: [
+      {
+        groupId: "g1",
+        customerOrderNo: "PO-1",
+        customerName: "A市",
+        plannedShipDate: "2026-12-30",
+        items: [{ id: "o1", product_id: "C3", quantity: 30 * 24, products: { name: "保存パン", variant_name: "チョコ", unit_per_cs: 24 } }],
+      },
+      {
+        groupId: "g2",
+        customerOrderNo: "PO-2",
+        customerName: "B市",
+        plannedShipDate: "2026-12-30",
+        items: [{ id: "o2", product_id: "C3", quantity: 50 * 24, products: { name: "保存パン", variant_name: "チョコ", unit_per_cs: 24 } }],
+      },
+      {
+        groupId: "g3",
+        customerOrderNo: "PO-3",
+        customerName: "C市（別日）",
+        plannedShipDate: "2027-01-05",
+        items: [{ id: "o3", product_id: "C3", quantity: 10 * 24, products: { name: "保存パン", variant_name: "チョコ", unit_per_cs: 24 } }],
+      },
+    ],
+    stocksByProductId: {
+      C3: [
+        { id: "st2", product_id: "C3", lot_code: "イA26C3", expiry_date: "2031-07-01", total_pieces: 60 * 24 },
+        { id: "st1", product_id: "C3", lot_code: "アA26C3", expiry_date: "2031-06-01", total_pieces: 25 * 24 },
+      ],
+    },
+  });
+
+  assert.equal(picking.orderCount, 2);
+  assert.equal(picking.totalCs, 80);
+  assert.equal(picking.totalShortageProducts, 0);
+  assert.deepEqual(
+    picking.rows[0].recommendedLots.map((l) => ({ lot: l.lotCode, cs: l.recommendedCs })),
+    [
+      { lot: "アA26C3", cs: 25 },
+      { lot: "イA26C3", cs: 55 },
+    ],
+  );
+  assert.equal(picking.rows[0].customers.length, 2);
+});

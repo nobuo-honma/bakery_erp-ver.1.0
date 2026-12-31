@@ -47,6 +47,7 @@ export default function OrdersPage() {
   const [shippedShipments, setShippedShipments] = useState<OrderShipmentRecord[]>([]);
   const [shipmentHistoryError, setShipmentHistoryError] = useState<string | null>(null);
   const [productionDates, setProductionDates] = useState<Record<string, ProductionDateEntry[]>>({});
+  const [stockByProductId, setStockByProductId] = useState<Record<string, number>>({});
   const [customers, setCustomers] = useState<OrderCustomer[]>([]);
   const [products, setProducts] = useState<OrderProduct[]>([]);
   const [loading, setLoading] = useState(true);
@@ -93,12 +94,13 @@ export default function OrdersPage() {
       setCustomers([]);
       setProducts([]);
       setProductionDates({});
+      setStockByProductId({});
       setShipmentHistoryError(SUPABASE_UNCONFIGURED_MESSAGE);
       setLoading(false);
       return;
     }
     try {
-    const [{ data: oData }, { data: cData }, { data: pData }] = await Promise.all([
+    const [{ data: oData }, { data: cData }, { data: pData }, { data: stockData }] = await Promise.all([
       supabase
         .from("orders")
         .select(
@@ -107,7 +109,14 @@ export default function OrdersPage() {
         .order("order_date", { ascending: false }),
       supabase.from("customers").select("id, name, address"),
       supabase.from("products").select("*"),
+      supabase.from("product_stocks").select("product_id, total_pieces").gt("total_pieces", 0),
     ]);
+
+    const stockMap: Record<string, number> = {};
+    ((stockData ?? []) as Array<{ product_id: string; total_pieces: number }>).forEach((s) => {
+      stockMap[s.product_id] = (stockMap[s.product_id] || 0) + (Number(s.total_pieces) || 0);
+    });
+    setStockByProductId(stockMap);
 
     const shipmentHistory: OrderShipmentRecord[] = [];
     const shipmentPageSize = 500;
@@ -688,6 +697,8 @@ export default function OrdersPage() {
       {displayMode === "cards" && (
         <OrderCardsView
           orderGroups={orderGroups}
+          stockByProductId={stockByProductId}
+          productionDates={productionDates}
           canEdit={canEdit}
           onEditGroup={openModal}
           onPrintOrder={setPrintingGroup}

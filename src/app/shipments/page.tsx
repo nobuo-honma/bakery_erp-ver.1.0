@@ -6,13 +6,27 @@ import { isSupabaseConfigured, supabase } from "@/lib/supabase";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Truck, Loader2, Lock, FileText, QrCode } from "lucide-react";
+import { Truck, Loader2, Lock, FileText, QrCode, ClipboardList, CheckCircle2, AlertTriangle, Factory, Printer, X } from "lucide-react";
 import { useAuth } from "@/contexts/AuthContext";
-import { displayToPcs, pcsToDisplay } from "@/lib/bom-calculator";
+import { displayToPcs, formatCsAndP, pcsToDisplay } from "@/lib/bom-calculator";
 import { getTodayString, parseLocalDate } from "@/lib/date-utils";
 import { processShipmentTx, type ShipmentLineInput } from "@/lib/erp-transactions";
 import { ShipmentPrintView } from "@/components/shipments/ShipmentPrintView";
 import { ShipmentAllocationPanel } from "@/components/shipments/ShipmentAllocationPanel";
+import { TotalPickingListDialog } from "@/components/shipments/TotalPickingListDialog";
+import { buildShipmentSheetQrPayload } from "@/lib/shipment-sheet";
+import {
+  evaluateAllocationCompleteness,
+  evaluateOrderReadiness,
+  isCarriedOverFromPreviousMonth,
+} from "@/lib/shipment-workflow";
+import {
+  Dialog,
+  DialogContent,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { useFeedback } from "@/components/ui/feedback";
 import type {
   ShipmentItem,
@@ -30,6 +44,9 @@ export default function ShipmentsPage() {
   const [orderGroups, setOrderGroups] = useState<ShipmentOrderGroup[]>([]);
   const [selectedGroup, setSelectedGroup] = useState<ShipmentOrderGroup | null>(null);
   const [groupedStocks, setGroupedStocks] = useState<Record<string, ShipmentProductStock[]>>({});
+  const [allStocksByProductId, setAllStocksByProductId] = useState<
+    Record<string, ShipmentProductStock[]>
+  >({});
   const [shipments, setShipments] = useState<ShipmentItem[]>([]);
 
   const [filterPrintDate, setFilterPrintDate] = useState<string>("");
@@ -40,6 +57,15 @@ export default function ShipmentsPage() {
   const [shipTime, setShipTime] = useState("13:00");
   const [isOrderCompleted, setIsOrderCompleted] = useState(false);
   const [isProcessing, setIsProcessing] = useState(false);
+  const [pickingOpen, setPickingOpen] = useState(false);
+  const [partialConfirmOpen, setPartialConfirmOpen] = useState(false);
+  const [lastConfirmed, setLastConfirmed] = useState<{
+    customerName: string;
+    customerOrderNo: string;
+    shipDate: string;
+    orderId: string;
+    lineCount: number;
+  } | null>(null);
 
   const fetchOrders = useCallback(async () => {
     setLoading(true);
@@ -50,24 +76,33 @@ export default function ShipmentsPage() {
       return;
     }
     try {
-    const { data } = await supabase
-      .from("orders")
-      .select("*, customers(name), products(name, variant_name, unit_per_cs)")
-      .in("status", ["received", "in_production"])
-      .order("planned_ship_date", { ascending: true });
+    const [{ data }, { data: allStockData }] = await Promise.all([
+      supabase
+        .from("orders")
+        .select("*, customers(name), products(name, variant_name, unit_per_cs)")
+        .in("status", ["received", "in_production"])
+        .order("planned_ship_date", { ascending: true }),
+      supabase
+        .from("product_stocks")
+        .select("*, products(name, variant_name, unit_per_cs)")
+        .gt("total_pieces", 0)
+        .order("expiry_date", { ascending: true }),
+    ]);
+
+    const stocksMap: Record<string, ShipmentProductStock[]> = {};
+    ((allStockData ?? []) as ShipmentProductStock[]).forEach((s) => {
+      if (!stocksMap[s.product_id]) stocksMap[s.product_id] = [];
+      stocksMap[s.product_id].push(s);
+    });
+    setAllStocksByProductId(stocksMap);
 
     if (data) {
       const groups: Record<string, ShipmentOrderGroup> = {};
       const today = new Date();
       today.setHours(0, 0, 0, 0);
-      const monthStart = new Date(today.getFullYear(), today.getMonth(), 1);
-      const monthStartDate = `${monthStart.getFullYear()}-${String(
-        monthStart.getMonth() + 1,
-      ).padStart(2, "0")}-01`;
 
       (data as ShipmentOrder[]).forEach((o) => {
         const plannedShipDate = o.planned_ship_date || o.desired_ship_date;
-        if (plannedShipDate && plannedShipDate < monthStartDate) return;
 
         const parts = o.id.split("-");
         const gId = o.customer_order_no
@@ -131,10 +166,19 @@ export default function ShipmentsPage() {
     return shipments.filter((s) => s.ship_date.startsWith(effectiveFilterPrintDate));
   }, [shipments, effectiveFilterPrintDate]);
 
+  const stockPcsByProductId = useMemo(() => {
+    const map: Record<string, number> = {};
+    for (const [productId, stocks] of Object.entries(allStocksByProductId)) {
+      map[productId] = stocks.reduce((sum, s) => sum + (Number(s.total_pieces) || 0), 0);
+    }
+    return map;
+  }, [allStocksByProductId]);
+
   const handleSelectGroup = async (group: ShipmentOrderGroup) => {
     setSelectedGroup(group);
     setShipInputs({});
-    setIsOrderCompleted(true);
+    // 分納ミス防止のため初期状態はOFFにし、受注全数が入力されたら自動でONにする
+    setIsOrderCompleted(false);
     setShipTime("13:00");
     setShipDate(group.plannedShipDate || getTodayString());
 
@@ -160,22 +204,30 @@ export default function ShipmentsPage() {
     setGroupedStocks(gStocks);
   };
 
-  const handleInputChange = (stockId: string, field: "cs" | "p", value: string) => {
-    if (value === "") {
-      setShipInputs((prev) => ({
-        ...prev,
-        [stockId]: { ...prev[stockId], [field]: "" },
-      }));
-      return;
-    }
-    const parsed = Math.max(0, Math.floor(Number(value) || 0));
-    setShipInputs((prev) => ({
-      ...prev,
-      [stockId]: { ...prev[stockId], [field]: parsed },
-    }));
+  const syncCompletionWithInputs = (
+    nextInputs: Record<string, { cs: number | ""; p: number | "" }>,
+  ) => {
+    if (!selectedGroup) return;
+    const status = evaluateAllocationCompleteness({
+      orders: selectedGroup.items,
+      groupedStocks,
+      shipInputs: nextInputs,
+    });
+    setIsOrderCompleted(status.allFulfilled);
   };
 
-  const handleSaveShipment = async () => {
+  const handleInputChange = (stockId: string, field: "cs" | "p", value: string) => {
+    const nextValue =
+      value === "" ? "" : Math.max(0, Math.floor(Number(value) || 0));
+    const nextInputs = {
+      ...shipInputs,
+      [stockId]: { ...shipInputs[stockId], [field]: nextValue },
+    };
+    setShipInputs(nextInputs);
+    syncCompletionWithInputs(nextInputs);
+  };
+
+  const executeShipmentCommit = async () => {
     if (!selectedGroup || isProcessing) return;
     const hasInput = Object.values(shipInputs).some(
       (input) => (Number(input?.cs) || 0) > 0 || (Number(input?.p) || 0) > 0,
@@ -237,12 +289,24 @@ export default function ShipmentsPage() {
         lines,
       });
 
+      const confirmedDate = shipDate || getTodayString();
+      const confirmedCustomer = selectedGroup.customerName;
+      const confirmedOrderNo = selectedGroup.customerOrderNo;
+      const confirmedOrderId = lines[0]?.order_id || selectedGroup.items[0]?.id || "";
+
       if (isOrderCompleted) {
         setSelectedGroup(null);
       } else {
         await handleSelectGroup(selectedGroup);
       }
 
+      setLastConfirmed({
+        customerName: confirmedCustomer,
+        customerOrderNo: confirmedOrderNo,
+        shipDate: confirmedDate,
+        orderId: confirmedOrderId,
+        lineCount: lines.length,
+      });
       notify("出荷処理が完了し、在庫から正確に減算されました！", "success");
       await fetchOrders();
     } catch (err: unknown) {
@@ -252,6 +316,24 @@ export default function ShipmentsPage() {
     } finally {
       setIsProcessing(false);
     }
+  };
+
+  const handleSaveShipment = () => {
+    if (!selectedGroup || isProcessing) return;
+    const completeness = evaluateAllocationCompleteness({
+      orders: selectedGroup.items,
+      groupedStocks,
+      shipInputs,
+    });
+    if (!completeness.hasAnyInput) {
+      notify("出荷する数量を入力してください。", "warning");
+      return;
+    }
+    if (isOrderCompleted && completeness.isPartial) {
+      setPartialConfirmOpen(true);
+      return;
+    }
+    void executeShipmentCommit();
   };
 
   if (viewMode === "print") {
@@ -283,6 +365,15 @@ export default function ShipmentsPage() {
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => setPickingOpen(true)}
+            disabled={orderGroups.length === 0}
+            className="border-indigo-300 bg-white text-indigo-700 hover:bg-indigo-50 font-bold shadow-sm h-12 md:h-10"
+          >
+            <ClipboardList className="h-4 w-4 mr-2" /> まとめピッキング表
+          </Button>
           <Link href="/shipments/sheet">
             <Button
               variant="outline"
@@ -299,6 +390,63 @@ export default function ShipmentsPage() {
           </Button>
         </div>
       </div>
+
+      {/* 出荷確定直後のワンクリック印刷バナー (#3) */}
+      {lastConfirmed && (
+        <div className="mb-5 rounded-xl border-2 border-emerald-300 bg-emerald-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
+          <div className="flex items-start gap-2.5 min-w-0">
+            <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+            <div className="text-sm text-emerald-950">
+              <div className="font-black">
+                {lastConfirmed.customerName} の出荷を確定しました（{lastConfirmed.lineCount}件のLot）
+              </div>
+              <div className="text-xs text-emerald-800 mt-0.5">
+                出荷日: {parseLocalDate(lastConfirmed.shipDate).toLocaleDateString("ja-JP")}
+                {lastConfirmed.customerOrderNo && ` ／ 注番: ${lastConfirmed.customerOrderNo}`}
+              </div>
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              size="sm"
+              onClick={() => {
+                setFilterPrintDate(lastConfirmed.shipDate);
+                setViewMode("print");
+              }}
+              className="bg-emerald-700 hover:bg-emerald-800 text-white font-bold h-9"
+            >
+              <Printer className="w-4 h-4 mr-1.5" /> 管理票(YO-29・QR)を印刷
+            </Button>
+            <Link
+              href={buildShipmentSheetQrPayload({
+                customerOrderNo: lastConfirmed.customerOrderNo,
+                shipDate: lastConfirmed.shipDate,
+                orderId: lastConfirmed.orderId,
+              })}
+            >
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                className="border-emerald-400 bg-white text-emerald-800 hover:bg-emerald-100 font-bold h-9"
+              >
+                <QrCode className="w-4 h-4 mr-1.5" /> 管理表を表示
+              </Button>
+            </Link>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => setLastConfirmed(null)}
+              className="h-8 w-8 text-emerald-700 hover:bg-emerald-100"
+              aria-label="閉じる"
+            >
+              <X className="w-4 h-4" />
+            </Button>
+          </div>
+        </div>
+      )}
 
       <div className="flex flex-col lg:flex-row gap-6">
         <div className="w-full lg:w-[35%]">
@@ -334,11 +482,43 @@ export default function ShipmentsPage() {
                       <CardTitle className="text-lg text-slate-800 leading-tight">
                         {group.customerName}
                       </CardTitle>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        {(() => {
+                          const readiness = evaluateOrderReadiness({
+                            items: group.items,
+                            stockByProductId: stockPcsByProductId,
+                          });
+                          if (readiness.status === "ready") {
+                            return (
+                              <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 text-[10px] font-bold py-0">
+                                <CheckCircle2 className="w-3 h-3 mr-1" /> 出荷準備OK
+                              </Badge>
+                            );
+                          }
+                          if (readiness.status === "in_production") {
+                            return (
+                              <Badge className="bg-sky-100 text-sky-800 border-sky-200 text-[10px] font-bold py-0">
+                                <Factory className="w-3 h-3 mr-1" /> 製造中・入荷待ち
+                              </Badge>
+                            );
+                          }
+                          return (
+                            <Badge className="bg-red-100 text-red-800 border-red-200 text-[10px] font-bold py-0">
+                              <AlertTriangle className="w-3 h-3 mr-1" /> 在庫不足（要製造）
+                            </Badge>
+                          );
+                        })()}
+                        {isCarriedOverFromPreviousMonth(group.plannedShipDate, getTodayString()) && (
+                          <Badge className="bg-amber-100 text-amber-800 border-amber-300 text-[10px] font-bold py-0">
+                            前月繰越
+                          </Badge>
+                        )}
+                      </div>
                     </div>
                     <Badge
                       className={`${
                         group.isLate ? "bg-red-500 text-white" : "bg-blue-100 text-blue-800"
-                      } border-none shadow-sm text-xs`}
+                      } border-none shadow-sm text-xs shrink-0`}
                     >
                       出荷予定: {parseLocalDate(group.plannedShipDate).toLocaleDateString("ja-JP")}
                     </Badge>
@@ -413,12 +593,96 @@ export default function ShipmentsPage() {
             onInputChange={handleInputChange}
             onApplyFefo={(proposed, summary) => {
               setShipInputs(proposed);
+              syncCompletionWithInputs(proposed);
               notify(summary, summary.includes("不足") ? "warning" : "info");
             }}
-            onSaveShipment={() => void handleSaveShipment()}
+            onSaveShipment={handleSaveShipment}
           />
         </div>
       </div>
+
+      {/* まとめピッキング表ダイアログ (#5) */}
+      <TotalPickingListDialog
+        open={pickingOpen}
+        onOpenChange={setPickingOpen}
+        orderGroups={orderGroups}
+        stocksByProductId={allStocksByProductId}
+      />
+
+      {/* 分納なのに完了チェックON時の確認ダイアログ (#2) */}
+      <Dialog open={partialConfirmOpen} onOpenChange={setPartialConfirmOpen}>
+        <DialogContent className="w-[95vw] max-w-md bg-white dark:bg-slate-900 rounded-xl p-5">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-amber-800 dark:text-amber-300">
+              <AlertTriangle className="w-5 h-5" />
+              受注数未満のまま完了にしますか？
+            </DialogTitle>
+          </DialogHeader>
+          {selectedGroup && (() => {
+            const comp = evaluateAllocationCompleteness({
+              orders: selectedGroup.items,
+              groupedStocks,
+              shipInputs,
+            });
+            return (
+              <div className="space-y-2 text-sm text-slate-700 dark:text-slate-300">
+                <p>入力した出荷数が以下の品目で受注数に足りていません。</p>
+                <ul className="rounded-lg border border-amber-200 bg-amber-50 dark:bg-amber-950/30 dark:border-amber-800 px-3 py-2 space-y-1 text-xs font-bold text-amber-900 dark:text-amber-200">
+                  {comp.shortageLines.map((line) => (
+                    <li key={line.orderId} className="flex justify-between gap-2">
+                      <span className="truncate">{line.productName}</span>
+                      <span className="shrink-0 text-red-700 dark:text-red-400">
+                        不足 {line.formattedShortage}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                {comp.totalShortagePcs > 0 && selectedGroup.items.length === 1 && (
+                  <p className="text-xs text-slate-600 dark:text-slate-400">
+                    不足計:{" "}
+                    {formatCsAndP(
+                      pcsToDisplay(
+                        comp.totalShortagePcs,
+                        selectedGroup.items[0]?.products?.unit_per_cs || 24,
+                      ).cs,
+                      pcsToDisplay(
+                        comp.totalShortagePcs,
+                        selectedGroup.items[0]?.products?.unit_per_cs || 24,
+                      ).p,
+                    )}
+                  </p>
+                )}
+                <p className="text-xs text-slate-500">
+                  残り分を後日出荷（分納）する場合は「分納にする（チェックを外す）」を選んでください。リストに残ります。
+                </p>
+              </div>
+            );
+          })()}
+          <DialogFooter className="mt-4 flex flex-col sm:flex-row gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              onClick={() => {
+                setIsOrderCompleted(false);
+                setPartialConfirmOpen(false);
+              }}
+              className="flex-1 font-bold"
+            >
+              分納にする（チェックを外す）
+            </Button>
+            <Button
+              type="button"
+              onClick={() => {
+                setPartialConfirmOpen(false);
+                void executeShipmentCommit();
+              }}
+              className="flex-1 bg-amber-600 hover:bg-amber-700 text-white font-bold"
+            >
+              完了扱いで確定する
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

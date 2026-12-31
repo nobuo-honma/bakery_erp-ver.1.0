@@ -16,6 +16,8 @@ import {
   proposeFefoAllocation,
 } from "@/lib/bakery-domain";
 import { QrInspectionDialog } from "@/components/shipments/QrInspectionDialog";
+import { QrScanCounterDialog } from "@/components/shipments/QrScanCounterDialog";
+import { evaluateAllocationCompleteness } from "@/lib/shipment-workflow";
 import type { ShipmentOrderGroup, ShipmentProductStock } from "@/components/shipments/types";
 
 export function ShipmentAllocationPanel({
@@ -51,6 +53,15 @@ export function ShipmentAllocationPanel({
 }) {
   const [minRemainingMonths, setMinRemainingMonths] = useState<number>(0);
   const [qrInspectOpen, setQrInspectOpen] = useState(false);
+  const [qrCountOpen, setQrCountOpen] = useState(false);
+
+  const completeness = selectedGroup
+    ? evaluateAllocationCompleteness({
+        orders: selectedGroup.items,
+        groupedStocks,
+        shipInputs,
+      })
+    : null;
 
   const handleProposeFefo = () => {
     if (!selectedGroup) return;
@@ -167,6 +178,16 @@ export function ShipmentAllocationPanel({
                   </select>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    onClick={() => setQrCountOpen(true)}
+                    className="border-blue-300 bg-blue-50/70 text-blue-800 hover:bg-blue-100 font-bold h-8 text-xs shadow-sm"
+                  >
+                    <QrCode className="w-3.5 h-3.5 mr-1.5" />
+                    QR数量カウント
+                  </Button>
                   <Button
                     type="button"
                     size="sm"
@@ -360,15 +381,27 @@ export function ShipmentAllocationPanel({
           <div className="bg-white border-t p-4 shadow-[0_-4px_10px_rgba(0,0,0,0.05)] shrink-0">
             {canEdit ? (
               <div className="flex flex-col sm:flex-row justify-between items-center gap-4">
-                <label className="flex items-center gap-2 cursor-pointer p-2 hover:bg-slate-50 rounded-md border text-sm font-bold text-slate-700">
-                  <input
-                    type="checkbox"
-                    checked={isOrderCompleted}
-                    onChange={(e) => onChangeOrderCompleted(e.target.checked)}
-                    className="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500"
-                  />
-                  この注文書全体の出荷を完了(リストから消去)にする
-                </label>
+                <div className="flex flex-col gap-1.5">
+                  <label className="flex items-center gap-2 cursor-pointer p-2 hover:bg-slate-50 rounded-md border text-sm font-bold text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={isOrderCompleted}
+                      onChange={(e) => onChangeOrderCompleted(e.target.checked)}
+                      className="w-4 h-4 text-blue-600 rounded border-slate-300 focus:ring-blue-500"
+                    />
+                    この注文書全体の出荷を完了(リストから消去)にする
+                  </label>
+                  {completeness?.isPartial && (
+                    <div className="text-[11px] font-bold text-amber-800 bg-amber-50 border border-amber-200 rounded px-2.5 py-1">
+                      ※入力数が受注数未満（分納）のため完了チェックを自動で外しています。
+                    </div>
+                  )}
+                  {completeness?.allFulfilled && (
+                    <div className="text-[11px] font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2.5 py-1">
+                      ※全品目の数量が受注数と一致したため、完了チェックがONです。
+                    </div>
+                  )}
+                </div>
                 <Button
                   onClick={onSaveShipment}
                   disabled={isProcessing || !hasAnyInput || hasOverstock}
@@ -403,6 +436,20 @@ export function ShipmentAllocationPanel({
         selectedGroup={selectedGroup}
         groupedStocks={groupedStocks}
         shipInputs={shipInputs}
+      />
+      <QrScanCounterDialog
+        open={qrCountOpen}
+        onOpenChange={setQrCountOpen}
+        selectedGroup={selectedGroup}
+        groupedStocks={groupedStocks}
+        currentInputs={shipInputs}
+        onApplyInputs={(nextInputs) => {
+          const totalCs = Object.values(nextInputs).reduce(
+            (sum, v) => sum + (Number(v?.cs) || 0),
+            0,
+          );
+          onApplyFefo(nextInputs, `QRスキャンカウントを反映しました（計 ${totalCs} c/s）`);
+        }}
       />
     </Card>
   );

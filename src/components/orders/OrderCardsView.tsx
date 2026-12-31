@@ -1,20 +1,26 @@
 "use client";
 
+import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
-import { Edit, FileText, Printer } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Edit, Factory, FileText, Printer } from "lucide-react";
 import { pcsToDisplay } from "@/lib/bom-calculator";
 import { parseLocalDate } from "@/lib/date-utils";
-import { formatListDate, type OrderGroup } from "@/components/orders/types";
+import { evaluateOrderReadiness } from "@/lib/shipment-workflow";
+import { formatListDate, type OrderGroup, type ProductionDateEntry } from "@/components/orders/types";
 
 export function OrderCardsView({
   orderGroups,
+  stockByProductId = {},
+  productionDates = {},
   canEdit,
   onEditGroup,
   onPrintOrder,
 }: {
   orderGroups: OrderGroup[];
+  stockByProductId?: Record<string, number>;
+  productionDates?: Record<string, ProductionDateEntry[]>;
   canEdit: boolean;
   onEditGroup: (group: OrderGroup) => void;
   onPrintOrder: (group: OrderGroup) => void;
@@ -74,7 +80,7 @@ export function OrderCardsView({
                   )}
                 </div>
               </div>
-              <div className="mt-2">
+              <div className="mt-2 flex flex-wrap items-center gap-1.5">
                 {group.status === "received" && (
                   <Badge className="bg-amber-100 text-amber-800 border-none shadow-sm">
                     出荷予定(未処理)
@@ -90,6 +96,38 @@ export function OrderCardsView({
                     出荷済
                   </Badge>
                 )}
+                {group.status !== "shipped" &&
+                  (() => {
+                    const hasProductionPlan = group.items.some((item) =>
+                      (productionDates[item.id] ?? []).some((p) => Boolean(p.productionPlanId)),
+                    );
+                    const readiness = evaluateOrderReadiness({
+                      items: group.items,
+                      stockByProductId,
+                      hasProductionPlan,
+                    });
+                    if (readiness.status === "ready") {
+                      return (
+                        <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200 shadow-sm text-[11px] font-bold">
+                          <CheckCircle2 className="w-3 h-3 mr-1" /> 出荷準備OK
+                        </Badge>
+                      );
+                    }
+                    if (readiness.status === "in_production") {
+                      return (
+                        <Badge className="bg-sky-100 text-sky-800 border-sky-200 shadow-sm text-[11px] font-bold">
+                          <Factory className="w-3 h-3 mr-1" /> 製造中・入荷待ち
+                        </Badge>
+                      );
+                    }
+                    return (
+                      <Link href="/production" title="製造管理で製造計画を登録する">
+                        <Badge className="bg-red-100 text-red-800 border-red-200 hover:bg-red-200 shadow-sm text-[11px] font-bold cursor-pointer">
+                          <AlertTriangle className="w-3 h-3 mr-1" /> 在庫不足（要製造）
+                        </Badge>
+                      </Link>
+                    );
+                  })()}
               </div>
             </CardHeader>
             <CardContent className="p-0 bg-white rounded-b-lg">
